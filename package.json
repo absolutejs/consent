@@ -48,7 +48,7 @@
 		"global-privacy-control",
 		"privacy"
 	],
-	"license": "BSL-1.1",
+	"license": "BUSL-1.1",
 	"main": "./dist/index.js",
 	"name": "@absolutejs/consent",
 	"publishConfig": {
@@ -68,5 +68,5 @@
 	},
 	"type": "module",
 	"types": "./dist/index.d.ts",
-	"version": "0.2.2"
+	"version": "0.2.3"
 }
