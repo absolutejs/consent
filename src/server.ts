@@ -148,36 +148,159 @@ export const parseIpv6 = (input: string) => {
 	);
 };
 
-type Ipv4Table = { codes: string[]; ends: Uint32Array; starts: Uint32Array };
-type Ipv6Table = { codes: string[]; ends: bigint[]; starts: bigint[] };
+/* Compact tables. The first version kept IPv6 bounds as BigInt arrays,
+ * codes as strings and the whole CSV split into ~700k line strings: about
+ * 220 MB resident for the full database. Bounds now live in typed arrays
+ * (IPv6 as high/low 64-bit halves), codes as two packed letters, and the
+ * text is scanned in place. */
+const CODE_SHIFT = 8;
+const HALF_BITS = 64n;
+const HALF_WIDTH = 64;
+const INITIAL_ROWS = 1024;
+const GROWTH = 2;
 
-const search = <Value extends number | bigint>(
-	starts: ArrayLike<Value>,
-	ends: ArrayLike<Value>,
-	target: Value
-) => {
+const packCode = (country: string) =>
+	(country.charCodeAt(0) << CODE_SHIFT) | country.charCodeAt(1);
+
+const unpackCode = (packed: number | undefined) =>
+	packed === undefined
+		? null
+		: String.fromCharCode(packed >> CODE_SHIFT, packed & OCTET_MAX);
+
+const highHalf = (value: bigint) => value >> HALF_BITS;
+const lowHalf = (value: bigint) => BigInt.asUintN(HALF_WIDTH, value);
+
+/* Columns grow by doubling, so building makes no per-row objects. */
+type WordColumn = { data: Uint32Array; length: number };
+type CodeColumn = { data: Uint16Array; length: number };
+type HalfColumn = { data: BigUint64Array; length: number };
+
+const wordColumn = (rows: number): WordColumn => ({
+	data: new Uint32Array(rows),
+	length: 0
+});
+const codeColumn = (rows: number): CodeColumn => ({
+	data: new Uint16Array(rows),
+	length: 0
+});
+const halfColumn = (rows: number): HalfColumn => ({
+	data: new BigUint64Array(rows),
+	length: 0
+});
+
+const pushWord = (column: WordColumn, value: number) => {
+	if (column.length === column.data.length) {
+		const next = new Uint32Array(column.data.length * GROWTH);
+		next.set(column.data);
+		column.data = next;
+	}
+	column.data[column.length] = value;
+	column.length += 1;
+};
+const pushCode = (column: CodeColumn, value: number) => {
+	if (column.length === column.data.length) {
+		const next = new Uint16Array(column.data.length * GROWTH);
+		next.set(column.data);
+		column.data = next;
+	}
+	column.data[column.length] = value;
+	column.length += 1;
+};
+const pushHalf = (column: HalfColumn, value: bigint) => {
+	if (column.length === column.data.length) {
+		const next = new BigUint64Array(column.data.length * GROWTH);
+		next.set(column.data);
+		column.data = next;
+	}
+	column.data[column.length] = value;
+	column.length += 1;
+};
+
+const searchIpv4 = (starts: Uint32Array, ends: Uint32Array, target: number) => {
 	let low = 0;
 	let high = starts.length - 1;
 	while (low <= high) {
 		const middle = (low + high) >>> 1;
-		const start = starts[middle];
-		const end = ends[middle];
-		if (start === undefined || end === undefined) return NOT_FOUND;
-		if (target < start) high = middle - 1;
-		else if (target > end) low = middle + 1;
+		if (target < (starts[middle] ?? 0)) high = middle - 1;
+		else if (target > (ends[middle] ?? 0)) low = middle + 1;
 		else return middle;
 	}
 
 	return NOT_FOUND;
 };
 
-const createIndexBuilder = () => {
-	const ipv4Rows: { codes: string[]; ends: number[]; starts: number[] } = {
-		codes: [],
-		ends: [],
-		starts: []
+type Half = { high: bigint; low: bigint };
+
+/* 128-bit compare from 64-bit halves: -1, 0 or 1. */
+const compareHalves = (left: Half, right: Half) => {
+	if (left.high !== right.high) return left.high < right.high ? NOT_FOUND : 1;
+	if (left.low === right.low) return 0;
+
+	return left.low < right.low ? NOT_FOUND : 1;
+};
+
+type Ipv6Columns = {
+	endHigh: BigUint64Array;
+	endLow: BigUint64Array;
+	startHigh: BigUint64Array;
+	startLow: BigUint64Array;
+};
+
+const halfAt = (high: BigUint64Array, low: BigUint64Array, row: number) => {
+	const half: Half = {
+		high: high[row] ?? ZERO_ADDRESS,
+		low: low[row] ?? ZERO_ADDRESS
 	};
-	const ipv6Rows: Ipv6Table = { codes: [], ends: [], starts: [] };
+
+	return half;
+};
+
+const searchIpv6 = (table: Ipv6Columns, address: bigint) => {
+	const target: Half = { high: highHalf(address), low: lowHalf(address) };
+	let low = 0;
+	let high = table.startHigh.length - 1;
+	while (low <= high) {
+		const middle = (low + high) >>> 1;
+		if (
+			compareHalves(
+				target,
+				halfAt(table.startHigh, table.startLow, middle)
+			) < 0
+		)
+			high = middle - 1;
+		else if (
+			compareHalves(target, halfAt(table.endHigh, table.endLow, middle)) >
+			0
+		)
+			low = middle + 1;
+		else return middle;
+	}
+
+	return NOT_FOUND;
+};
+
+type Ipv4Builder = { codes: CodeColumn; ends: WordColumn; starts: WordColumn };
+type Ipv6Builder = {
+	codes: CodeColumn;
+	endHigh: HalfColumn;
+	endLow: HalfColumn;
+	startHigh: HalfColumn;
+	startLow: HalfColumn;
+};
+
+const createIndexBuilder = () => {
+	const ipv4Rows: Ipv4Builder = {
+		codes: codeColumn(INITIAL_ROWS),
+		ends: wordColumn(INITIAL_ROWS),
+		starts: wordColumn(INITIAL_ROWS)
+	};
+	const ipv6Rows: Ipv6Builder = {
+		codes: codeColumn(INITIAL_ROWS),
+		endHigh: halfColumn(INITIAL_ROWS),
+		endLow: halfColumn(INITIAL_ROWS),
+		startHigh: halfColumn(INITIAL_ROWS),
+		startLow: halfColumn(INITIAL_ROWS)
+	};
 	const add = (line: string) => {
 		const [start = '', end = '', code = ''] = line.trim().split(',');
 		const country = normalizeCountry(code.replaceAll('"', ''));
@@ -188,30 +311,43 @@ const createIndexBuilder = () => {
 			const low = parseIpv6(from);
 			const high = parseIpv6(upper);
 			if (low === null || high === null) return;
-			ipv6Rows.starts.push(low);
-			ipv6Rows.ends.push(high);
-			ipv6Rows.codes.push(country);
+			pushHalf(ipv6Rows.startHigh, highHalf(low));
+			pushHalf(ipv6Rows.startLow, lowHalf(low));
+			pushHalf(ipv6Rows.endHigh, highHalf(high));
+			pushHalf(ipv6Rows.endLow, lowHalf(high));
+			pushCode(ipv6Rows.codes, packCode(country));
 
 			return;
 		}
 		const low = parseIpv4(from);
 		const high = parseIpv4(upper);
 		if (low === null || high === null) return;
-		ipv4Rows.starts.push(low);
-		ipv4Rows.ends.push(high);
-		ipv4Rows.codes.push(country);
+		pushWord(ipv4Rows.starts, low);
+		pushWord(ipv4Rows.ends, high);
+		pushCode(ipv4Rows.codes, packCode(country));
 	};
 	const finish = () => {
-		const ipv4: Ipv4Table = {
-			codes: ipv4Rows.codes,
-			ends: Uint32Array.from(ipv4Rows.ends),
-			starts: Uint32Array.from(ipv4Rows.starts)
+		const ipv4Codes = ipv4Rows.codes.data.slice(0, ipv4Rows.codes.length);
+		const ipv4Starts = ipv4Rows.starts.data.slice(
+			0,
+			ipv4Rows.starts.length
+		);
+		const ipv4Ends = ipv4Rows.ends.data.slice(0, ipv4Rows.ends.length);
+		const ipv6Codes = ipv6Rows.codes.data.slice(0, ipv6Rows.codes.length);
+		const ipv6: Ipv6Columns = {
+			endHigh: ipv6Rows.endHigh.data.slice(0, ipv6Rows.endHigh.length),
+			endLow: ipv6Rows.endLow.data.slice(0, ipv6Rows.endLow.length),
+			startHigh: ipv6Rows.startHigh.data.slice(
+				0,
+				ipv6Rows.startHigh.length
+			),
+			startLow: ipv6Rows.startLow.data.slice(0, ipv6Rows.startLow.length)
 		};
 		const lookupV4 = (address: number) =>
-			ipv4.codes[search(ipv4.starts, ipv4.ends, address)] ?? null;
+			unpackCode(ipv4Codes[searchIpv4(ipv4Starts, ipv4Ends, address)]);
 
 		return {
-			size: ipv4.codes.length + ipv6Rows.codes.length,
+			size: ipv4Codes.length + ipv6Codes.length,
 			/** Country for an IPv4/IPv6 address string, or null if unlisted. */
 			lookup: (address: string) => {
 				const ipv4Address = parseIpv4(address.trim());
@@ -222,11 +358,7 @@ const createIndexBuilder = () => {
 				if (mapped >= ZERO_ADDRESS && mapped < IPV4_SPACE)
 					return lookupV4(parseInt(mapped.toString(HEX), HEX));
 
-				return (
-					ipv6Rows.codes[
-						search(ipv6Rows.starts, ipv6Rows.ends, ipv6Address)
-					] ?? null
-				);
+				return unpackCode(ipv6Codes[searchIpv6(ipv6, ipv6Address)]);
 			}
 		};
 	};
@@ -234,12 +366,32 @@ const createIndexBuilder = () => {
 	return { add, finish };
 };
 
+/* Calls `visit` for each line of `text` from `from`, without splitting the
+ * whole text into an array; returns where it stopped (after `limit` lines
+ * or at the end). */
+const eachLine = (
+	text: string,
+	from: number,
+	limit: number,
+	visit: (line: string) => void
+) => {
+	let position = from;
+	for (let count = 0; count < limit && position < text.length; count += 1) {
+		const newline = text.indexOf('\n', position);
+		const stop = newline === NOT_FOUND ? text.length : newline;
+		visit(text.slice(position, stop));
+		position = stop + 1;
+	}
+
+	return position;
+};
+
 /** Builds an in-memory IP→country index from DB-IP's country CSV
  *  (`start,end,CC` rows, ascending, IPv4 then IPv6). Synchronous; prefer
  *  {@link buildIpCountryIndex} for a full database inside a server. */
 export const createIpCountryIndex = (csv: string) => {
 	const builder = createIndexBuilder();
-	for (const line of csv.split('\n')) builder.add(line);
+	eachLine(csv, 0, Number.POSITIVE_INFINITY, builder.add);
 
 	return builder.finish();
 };
@@ -254,23 +406,26 @@ export const buildIpCountryIndex = async (
 	chunkLines = DEFAULT_CHUNK_LINES
 ) => {
 	const builder = createIndexBuilder();
-	const lines = csv.split('\n');
-	const offsets = Array.from(
-		{ length: Math.ceil(lines.length / chunkLines) },
-		(_, chunk) => chunk * chunkLines
+	let lines = 1;
+	for (
+		let newline = csv.indexOf('\n');
+		newline !== NOT_FOUND;
+		newline = csv.indexOf('\n', newline + 1)
+	)
+		lines += 1;
+	let position = 0;
+	const chunks = Array.from(
+		{ length: Math.ceil(lines / chunkLines) },
+		(_, chunk) => chunk
 	);
-	await offsets.reduce(
-		(previous, offset) =>
+	await chunks.reduce(
+		(previous) =>
 			previous.then(async () => {
-				const end = Math.min(lines.length, offset + chunkLines);
-				for (let line = offset; line < end; line += 1)
-					builder.add(lines[line] ?? '');
+				position = eachLine(csv, position, chunkLines, builder.add);
 				// Let queued requests run between chunks.
 				await sleep(0);
-
-				return end;
 			}),
-		Promise.resolve(0)
+		Promise.resolve()
 	);
 
 	return builder.finish();

@@ -6,6 +6,21 @@
 			"changes": [
 				{
 					"kind": "changed",
+					"summary": "The IP-to-country index holds the full DB-IP database in about 70 MB instead of about 220 MB: bounds and country codes live in typed arrays and the CSV is scanned in place",
+					"symbols": [
+						"buildIpCountryIndex",
+						"createIpCountryIndex",
+						"createDbIpCountryResolver"
+					]
+				}
+			],
+			"date": "2026-12-13",
+			"version": "0.2.4"
+		},
+		{
+			"changes": [
+				{
+					"kind": "changed",
 					"summary": "License: production use depends on good standing under any commercial agreement with the Licensor, and the license gains a termination clause with a 30-day cure period"
 				}
 			],
