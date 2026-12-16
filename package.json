@@ -5,7 +5,7 @@
 	},
 	"description": "Region-aware tracking consent: opt-out where the law allows it, opt-in where it requires it, Global Privacy Control, and IP-to-country resolution.",
 	"devDependencies": {
-		"@absolutejs/changelog": "^0.6.0",
+		"@absolutejs/changelog": "^0.10.3",
 		"@eslint/js": "9.26.0",
 		"@stylistic/eslint-plugin-ts": "4.2.0",
 		"@types/bun": "latest",
