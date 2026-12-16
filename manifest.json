@@ -1,0 +1,25 @@
+{
+	"contract": 2,
+	"identity": {
+		"name": "@absolutejs/consent",
+		"category": "privacy",
+		"tagline": "Apply regional tracking consent in the browser and on the server",
+		"description": "Region-aware tracking consent: opt-out where the law allows it, opt-in where it requires it, Global Privacy Control, and IP-to-country resolution.",
+		"docsUrl": "https://github.com/absolutejs/consent"
+	},
+	"discovery": {
+		"intents": [
+			"apply regional tracking consent in the browser and on the server"
+		],
+		"keywords": ["privacy", "consent"]
+	},
+	"integration": {
+		"mode": "code-first",
+		"description": "Import @absolutejs/consent in application code. Additional entry points include ./server."
+	},
+	"settings": {
+		"type": "object",
+		"properties": {}
+	},
+	"wiring": []
+}

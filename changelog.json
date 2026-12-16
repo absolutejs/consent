@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Expose a contract 2 package manifest for discovery by developers, agent catalogs and Doctor."
+				}
+			],
+			"date": "2026-12-16",
+			"version": "0.2.5"
+		},
+		{
+			"changes": [
+				{
 					"kind": "changed",
 					"summary": "The IP-to-country index holds the full DB-IP database in about 70 MB instead of about 220 MB: bounds and country codes live in typed arrays and the CSV is scanned in place",
 					"symbols": [
