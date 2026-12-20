@@ -1,0 +1,42 @@
+{
+  "algorithm": "Ed25519",
+  "trust": "Temporary local signing key. No CI trust granted.",
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA74enVpKASUYSk/LkXYE806rPRVSLI3DQqrOweUCXWxE=\n-----END PUBLIC KEY-----\n",
+  "signed": {
+    "commit": "d018ebe892920720eab78f6167b4bd1c17986f46",
+    "tree": "7bc03fca3c9ddf09a612c7f09bf72952fe3205c5",
+    "repository": "https://github.com/absolutejs/consent.git",
+    "platform": "linux",
+    "architecture": "x64",
+    "bun": "1.4.2",
+    "scope": "Local package checks and signed tarball. GitHub builds independently.",
+    "environment": {
+      "ABSOLUTE_BUILD_WORKERS": null,
+      "TELEMETRY_OFF": "1",
+      "BUN_RUNTIME_TRANSPILER_CACHE_PATH": null,
+      "ABSOLUTE_TEST_PUBLISHED_BROWSER": null,
+      "LINT_CONCURRENCY": null,
+      "NODE_OPTIONS": "--max-old-space-size=1380"
+    },
+    "artifact": "consent.tgz",
+    "artifactSha256": "56542beea9d335aa1727b076d46fef6196fefb57f93f1feb63ae807a533cc4fb",
+    "logSha256": "55219323fc7a4de5beaab2789d1c336f10f8b74d5fb5eae1341ee4151a0fe12f",
+    "proof": {
+      "bun": "1.4.2",
+      "command": [
+        "bash",
+        "-c",
+        "set -eo pipefail\nbun install --frozen-lockfile\nbun run build\nsha256sum \"$W/db.gz\"\nbun run check:package\nDBIP_SAMPLE=\"$W/db.gz\" bun test --timeout 30000 tests/server.test.ts\nCHROME_BIN=/usr/bin/google-chrome node scripts/browser.mjs\nbun pm pack --ignore-scripts --quiet --filename \"$W/consent.tgz\"\nsha256sum \"$W/consent.tgz\"\ncd ../doctor;export CONSENT_SPEC=file:$W/consent.tgz; bun tests/consent-consumer.mjs;ABSOLUTE_SPEC=0.20.0-beta.564 bun tests/consent-consumer.mjs"
+      ],
+      "contractVersion": 1,
+      "createdAt": "2026-12-20T00:55:06.360Z",
+      "sourceTree": "7bc03fca3c9ddf09a612c7f09bf72952fe3205c5",
+      "attestation": {
+        "algorithm": "ed25519",
+        "keyId": "a206ff9c147e1fd240c9ab6a628b138f0ce779988c33fef7c488d0abe6d30aaa",
+        "signature": "FpkcVTcNAs2pguvaFOHYB4tpVlFDFFV3UjoYQ6a4RFb6uekN7y/LLVH8WL4qAFx4rHTLaPqnBjFtDJ1PFaeCBw=="
+      }
+    }
+  },
+  "signatureOfCompactJson": "rLjZlE0qRmW6Lvwi/hOR6WNgMyDkLayCVI9MbTW7Sl+Q7qLIkkfNnWj4ATpUnuSPc+oHO3Og5QiP6yYPthlaBg=="
+}
