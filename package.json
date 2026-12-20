@@ -3,9 +3,10 @@
 	"bugs": {
 		"url": "https://github.com/absolutejs/consent/issues"
 	},
-	"description": "Region-aware tracking consent: opt-out where the law allows it, opt-in where it requires it, Global Privacy Control, and IP-to-country resolution.",
+	"description": "Regional tracking consent with per-category account decisions, Global Privacy Control, tracker cleanup and IP-to-country resolution.",
 	"devDependencies": {
 		"@absolutejs/changelog": "^0.10.3",
+		"@absolutejs/doctor": "0.44.0",
 		"@eslint/js": "9.26.0",
 		"@stylistic/eslint-plugin-ts": "4.2.0",
 		"@types/bun": "latest",
@@ -15,6 +16,7 @@
 		"eslint-plugin-promise": "7.2.1",
 		"eslint-plugin-security": "3.0.1",
 		"globals": "^17.13.0",
+		"playwright-core": "1.59.1",
 		"prettier": "3.5.3",
 		"typescript": "5.8.3",
 		"typescript-eslint": "8.32.0"
@@ -36,7 +38,11 @@
 			"import": "./manifest.mjs",
 			"default": "./manifest.mjs"
 		},
-		"./manifest.json": "./manifest.json"
+		"./manifest.json": "./manifest.json",
+		"./diagnostics": {
+			"types": "./dist/diagnostics.d.ts",
+			"import": "./dist/diagnostics.js"
+		}
 	},
 	"files": [
 		"CHANGELOG.md",
@@ -68,8 +74,8 @@
 		"url": "git+https://github.com/absolutejs/consent.git"
 	},
 	"scripts": {
-		"build": "rm -rf dist && bun build src/index.ts --outdir dist --root ./src --target=browser --format=esm && bun build src/server.ts --outdir dist --root ./src --target=node --format=esm && tsc --emitDeclarationOnly --project tsconfig.json",
-		"check:package": "absolute-changelog check",
+		"build": "rm -rf dist && bun build src/index.ts --outdir dist --root ./src --target=browser --format=esm && bun build src/server.ts --outdir dist --root ./src --target=node --format=esm && bun build src/diagnostics.ts --outdir dist --target=bun --minify --metafile=dist/diagnostics.meta.json && bun scripts/notices.ts && tsc --emitDeclarationOnly --project tsconfig.json",
+		"check:package": "bun run typecheck && bun test && absolute-changelog check",
 		"prepublishOnly": "bun run check:package",
 		"release": "bun run build && bun publish",
 		"test": "bun test",
@@ -77,8 +83,9 @@
 	},
 	"type": "module",
 	"types": "./dist/index.d.ts",
-	"version": "0.2.5",
+	"version": "0.3.0",
 	"absolutejs": {
-		"manifestContract": 2
+		"manifestContract": 2,
+		"doctorContract": 1
 	}
 }

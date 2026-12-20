@@ -119,7 +119,7 @@ describe('headers', () => {
 				lookup,
 				timeZone: 'America/New_York'
 			})
-		).toMatchObject({ regime: 'opt-out', source: 'timezone' });
+		).toMatchObject({ regime: 'opt-in', source: 'timezone' });
 	});
 });
 
@@ -191,17 +191,30 @@ test.skipIf(!REAL)(
 		const { gunzipSync } = await import('node:zlib');
 		const { readFileSync } = await import('node:fs');
 		const started = performance.now();
-		const index = createIpCountryIndex(
-			gunzipSync(readFileSync(REAL ?? '')).toString()
-		);
+		const csv = gunzipSync(readFileSync(REAL ?? '')).toString();
+		const index = createIpCountryIndex(csv);
 		const elapsed = performance.now() - started;
 		console.warn(
 			`indexed ${index.size} ranges in ${Math.round(elapsed)}ms`
 		);
 		expect(index.size).toBeGreaterThan(500_000);
 		expect(index.lookup('8.8.8.8')).toBe('US');
-		expect(index.lookup('2001:4860:4801::1')).toBe('US');
-		expect(index.lookup('2001:4860:4860::8888')).toBe('CA');
+		// DB-IP changes addresses between snapshots. Compare the indexed
+		// result to a linear scan of this month's Google IPv6 ranges.
+		for (const address of ['2001:4860:4801::1', '2001:4860:4860::8888']) {
+			const value = parseIpv6(address)!;
+			let expected: string | undefined;
+			for (const [, lo, hi, country] of csv.matchAll(
+				/^"?(2001:4860:[a-f0-9:]+)"?,"?([a-f0-9:]+)"?,"?([A-Z]{2})/gm
+			)) {
+				if (parseIpv6(lo!)! <= value && value <= parseIpv6(hi!)!) {
+					expected = country;
+					break;
+				}
+			}
+			expect(expected).toBeDefined();
+			expect(index.lookup(address)).toBe(expected!);
+		}
 		expect(index.lookup('81.2.69.142')).toBe('GB');
 		expect(index.lookup('193.99.144.80')).toBe('DE');
 	}
@@ -228,3 +241,39 @@ test.skipIf(!REAL)(
 		expect(longest).toBeLessThan(100);
 	}
 );
+
+test('proxy hops cannot slide across missing or malformed values', () => {
+	const headers = (values: Record<string, string>) => new Headers(values);
+	for (const value of ['8.8.8.8,', '8.8.8.8, bad', '8.8.8.8, ,10.0.0.1'])
+		expect(
+			clientIpFromHeaders(headers({ 'x-forwarded-for': value }), {
+				trustedProxyHops: value.endsWith('1') ? 2 : 1
+			})
+		).toBeNull();
+	expect(() =>
+		clientIpFromHeaders(headers({}), { trustedProxyHops: 0.5 })
+	).toThrow();
+	expect(resolveRequestRegion(headers({ 'sec-gpc': '0, 1' }), {}).gpc).toBe(
+		true
+	);
+});
+
+test('expired lookup data cannot enable tracking when refresh fails', async () => {
+	let time = 100;
+	let requests = 0;
+	const resolver = createDbIpCountryResolver({
+		cacheDir: mkdtempSync(join(tmpdir(), 'consent-')),
+		now: () => time,
+		refreshAfterMs: 10,
+		fetch: async () =>
+			++requests === 1
+				? new Response(gzipSync(Buffer.from(SAMPLE)))
+				: new Response('', { status: 503 })
+	});
+	await resolver.ready();
+	expect(resolver.lookup('8.8.8.8')).toBe('US');
+	time = 111;
+	expect(resolver.lookup('8.8.8.8')).toBeNull();
+	await resolver.ready();
+	expect(resolver.lookup('8.8.8.8')).toBeNull();
+});

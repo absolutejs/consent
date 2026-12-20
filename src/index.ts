@@ -24,3 +24,4 @@ export type {
 	ConsentStore,
 	ConsentStoreOptions
 } from './store';
+export { guardConsent, type ConsentGuardOptions } from './guard';

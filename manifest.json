@@ -4,7 +4,7 @@
 		"name": "@absolutejs/consent",
 		"category": "privacy",
 		"tagline": "Apply regional tracking consent in the browser and on the server",
-		"description": "Region-aware tracking consent: opt-out where the law allows it, opt-in where it requires it, Global Privacy Control, and IP-to-country resolution.",
+		"description": "Regional tracking consent with per-category account decisions, Global Privacy Control, tracker cleanup and IP-to-country resolution.",
 		"docsUrl": "https://github.com/absolutejs/consent"
 	},
 	"discovery": {
@@ -15,7 +15,7 @@
 	},
 	"integration": {
 		"mode": "code-first",
-		"description": "Import @absolutejs/consent in application code. Additional entry points include ./server."
+		"description": "Import @absolutejs/consent in application code. Use ./server for trusted request hints and guardConsent for tracker lifecycle. Run absolute doctor --consent to review configuration."
 	},
 	"settings": {
 		"type": "object",

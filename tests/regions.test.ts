@@ -32,7 +32,7 @@ describe('resolveRegion', () => {
 	test('time zone is only a fallback for a missing country', () => {
 		expect(resolveRegion({ timeZone: 'America/Chicago' })).toEqual({
 			country: 'US',
-			regime: 'opt-out',
+			regime: 'opt-in',
 			source: 'timezone'
 		});
 		expect(

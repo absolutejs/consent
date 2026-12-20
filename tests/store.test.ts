@@ -89,7 +89,7 @@ describe('defaults by regime', () => {
 		});
 		expect(eu2.getState().choices.analytics).toBe(false);
 	});
-	test('an explicit choice overrides GPC', () => {
+	test('GPC masks an explicit choice', () => {
 		const store = createConsentStore({
 			categories,
 			gpc: true,
@@ -98,7 +98,7 @@ describe('defaults by regime', () => {
 		});
 		store.decide({ analytics: true });
 		expect(store.getState().choices).toEqual({
-			analytics: true,
+			analytics: false,
 			marketing: false
 		});
 	});
@@ -119,7 +119,7 @@ describe('decisions', () => {
 			choices: { analytics: true, marketing: false },
 			decided: true,
 			decidedAt: 5,
-			needsPrompt: false
+			needsPrompt: true
 		});
 	});
 	test('a region change only moves undecided defaults', () => {
@@ -236,7 +236,7 @@ describe('storage robustness', () => {
 				.choices.analytics
 		).toBe(false);
 	});
-	test('migrate reads an earlier format', () => {
+	test('migrate asks again before enabling an ambiguous historical grant', () => {
 		const { items, storage } = memory();
 		items.set(
 			'legacy',
@@ -256,8 +256,9 @@ describe('storage robustness', () => {
 			storageKey: 'legacy'
 		});
 		expect(store.getState()).toMatchObject({
-			choices: { analytics: true },
-			decided: true
+			choices: { analytics: false },
+			decided: false,
+			needsPrompt: true
 		});
 	});
 	test('throwing storage never breaks the store', () => {

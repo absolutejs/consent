@@ -6,6 +6,63 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Abort and serialize tracker activation and cleanup across withdrawals",
+					"symbols": [
+						"guardConsent"
+					]
+				},
+				{
+					"kind": "changed",
+					"summary": "Accept a server region carrying the GPC flag",
+					"symbols": [
+						"ConsentStoreOptions"
+					]
+				},
+				{
+					"kind": "changed",
+					"summary": "Add optional allowTimeZoneOptOut for explicit time zone inference",
+					"symbols": [
+						"ConsentRules"
+					]
+				},
+				{
+					"kind": "added",
+					"summary": "Check tracking and proxy settings through both Doctor entry points"
+				},
+				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Sync exportDecisions per category. Migrate older account grants and use needsPrompt for partial decisions.",
+						"manual": true
+					},
+					"summary": "Enforce GPC, merge explicit categories independently and re-prompt ambiguous saved grants",
+					"symbols": [
+						"createConsentStore"
+					]
+				},
+				{
+					"kind": "changed",
+					"summary": "Reject incomplete proxy chains and expire stale country indexes"
+				},
+				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Supply trusted country evidence. Review rules.allowTimeZoneOptOut before enabling inference.",
+						"manual": true
+					},
+					"summary": "Require a trusted country for opt-out defaults unless time zone inference is explicitly enabled",
+					"symbols": [
+						"resolveRegion"
+					]
+				}
+			],
+			"date": "2026-12-19",
+			"version": "0.3.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "Expose a contract 2 package manifest for discovery by developers, agent catalogs and Doctor."
 				}
 			],

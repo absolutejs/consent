@@ -1,52 +1,46 @@
 # `@absolutejs/consent`
 
-Region-aware tracking consent for AbsoluteJS apps.
+Regional tracking preferences for browser and server applications.
 
-- **Opt-out where the law allows it, opt-in where it requires it.** The
-  default rules give confirmed US visitors tracking-on with a notice and a way
-  to opt out, and everyone else — the EEA, the UK, Switzerland, every other
-  country, and anyone whose location is unknown — an opt-in prompt with
-  everything off until they choose.
-- **Global Privacy Control.** A `Sec-GPC: 1` request or
-  `navigator.globalPrivacyControl` turns opt-out defaults off.
-- **Location without a CDN.** An IP→country index built from the free DB-IP
-  Lite database, downloaded and cached by the server, with the browser time
-  zone as a fallback. A trusted CDN country header can be used instead.
-- **Decisions follow the account.** A choice saved on one device can be
-  applied on another; the newer decision always wins.
+## Migrating to 0.3
 
-This package decides *defaults*. It is not legal advice; choose rules with
-counsel for the jurisdictions you serve.
+- GPC blocks covered categories even after accept-all. It masks saved choices while active. The initial signal combines the browser, the supplied flag and the SSR region. Call `setGpc` when the effective signal changes. Only exclude categories from `gpcCategories` after reviewing your policy.
+- A browser zone is a hint. By default only a trusted country can turn on opt-out defaults. Unknown locations require opt-in. To deliberately enable time-zone inference, set `rules.allowTimeZoneOptOut` to true. Verify your edge configuration and choose policy with counsel.
+- Local storage v3 reads v2 denials and documented accept-all grants. Other past grants stay off pending a fresh choice because v2 saved defaults alongside explicit decisions. Use `needsPrompt` and `needsNotice` to render the UI. A partial decision can still need a prompt. Coordinate the upgrade across clients before writing the new storage format.
+- Merge one explicit category at a time on the server and client. Use `exportDecisions()` to sync saved choices and their original timestamps and provenance. The effective state includes defaults and GPC masking, so never upload it as a grant. Reject future or malformed decisions and let denial win equal timestamps. Apply the same v2 migration to historical account data before calling `applyRemote`. Keep storage keys scoped to the signed-in account. `clear()` resets to regional defaults and does not send a denial.
+- Run `absolute doctor --consent` or `absolute-doctor --consent` for static diagnostics. Use `--metadata-only` to disable installed providers.
 
 ## Browser
 
 ```ts
-import { createConsentStore, readGpc, readTimeZone, resolveRegion } from '@absolutejs/consent';
+import { createConsentStore, guardConsent, readTimeZone, resolveRegion } from '@absolutejs/consent';
 
 const store = createConsentStore({
-	categories: ['analytics', 'marketing'],
-	gpc: readGpc(),
-	// Seed from SSR (see below) so the right UI renders on first paint;
-	// otherwise fall back to the browser time zone.
-	region: ssrRegion ?? resolveRegion({ timeZone: readTimeZone() })
+ categories: ['analytics', 'marketing'],
+ region: ssrRegion ?? resolveRegion({ timeZone: readTimeZone() })
 });
 
-store.subscribe((state) => {
-	if (state.choices.analytics) startAnalytics();
-	else stopAnalytics();
+const analytics = guardConsent({
+ store,
+ category: 'analytics',
+ async start(signal) {
+  // Keep this module free of initialization side effects.
+  const tracker = await import('./analytics');
+  if (signal.aborted) return () => {};
+  const session = await tracker.start({signal});
+  return () => session.stop();
+ },
+ onError: phase => console.warn('Tracker lifecycle failed', phase)
 });
 
-store.getState().needsPrompt; // opt-in region, undecided → show the banner
-store.getState().needsNotice; // opt-out region, undecided → show a notice
-store.acceptAll();
-store.rejectAll();
-store.decide({ analytics: true });
-store.dismissNotice(); // hides the notice, records no decision
-store.applyRemote({ choices: { analytics: false }, decidedAt }); // from the account
+// Wire UI actions to store.acceptAll(), store.rejectAll() or store.decide(...).
+// Apply each authenticated account update via store.applyRemote(decision).
+// On unmount, await analytics.dispose().
 ```
 
-Decisions persist in `localStorage` under `absolute-consent`. Pass `migrate`
-to read an older storage format, `storage: null` for memory only.
+The guard handles initial permission and subsequent changes. Withdrawal aborts immediately. Startup and cleanup run serially. A startup that finishes late must still return its cleanup function. A failed cleanup prevents restart and rejects `settled()` or `dispose()`. A tracker must honor its abort signal and tear down its own resources. No guard can retract an already transmitted request. A startup that never settles blocks restart and disposal.
+
+For memory-only choices, set `storage: null`. Use `migrate` to read formats older than v2. The host must verify identity and authorize remote writes.
 
 ## Server
 
@@ -71,7 +65,7 @@ client-controlled.
 The resolver loads the newest cached database, downloads the current month
 from DB-IP when the cache is missing or older than 35 days (falling back to
 the previous month early in a month), indexes it in chunks that yield to the
-event loop, and returns `null` until it has loaded — never blocking a request
+event loop, and returns `null` until a fresh index has loaded — never blocking a request
 on the network.
 
 ### Attribution
@@ -95,6 +89,3 @@ the inverse policy: opt-out everywhere except those countries.
 ## License
 
 BSL 1.1 — see [LICENSE](./LICENSE).
-
-
-`ConsentState.provenance` records the original explicit action, resolved region and GPC signal. Pass it with remote decisions to preserve the origin across devices. Missing provenance means the historical origin is unknown; regional defaults do not create an explicit choice.

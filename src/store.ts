@@ -24,12 +24,12 @@ export type ConsentDecision<Category extends string> = {
 
 export type ConsentState<Category extends string> = {
 	choices: ConsentChoices<Category>;
-	/** True once the visitor (or their account) recorded an explicit choice. */
+	/** At least one category has an explicit decision. Other categories can still need a prompt. */
 	decided: boolean;
 	decidedAt: number | null;
 	/** Absent for historical choices whose origin was not recorded. */
 	provenance?: ConsentProvenance;
-	/** Browser Global Privacy Control signal. */
+	/** Effective Global Privacy Control signal. */
 	gpc: boolean;
 	/** Opt-out region, undecided: show a non-blocking notice with a way to
 	 *  opt out. False after the visitor dismisses it. */
@@ -42,7 +42,7 @@ export type ConsentState<Category extends string> = {
 export type ConsentStoreOptions<Category extends string> = {
 	categories: readonly Category[];
 	gpc?: boolean;
-	/** Categories a GPC signal turns off by default in opt-out regions.
+	/** Categories blocked whenever GPC is active, including saved grants.
 	 *  Defaults to every category. */
 	gpcCategories?: readonly Category[];
 	/** Categories that default on in opt-out regions. Others stay off until
@@ -53,22 +53,17 @@ export type ConsentStoreOptions<Category extends string> = {
 	/** Reads a decision persisted by an earlier storage format. */
 	migrate?: (raw: unknown) => ConsentDecision<Category> | null;
 	now?: () => number;
-	region: RegionResolution;
+	region: RegionResolution & { gpc?: boolean };
 	/** Pass null to keep decisions in memory only. */
 	storage?: ConsentStorage | null;
 	storageKey?: string;
-};
-
-type Persisted<Category extends string> = {
-	decision: ConsentDecision<Category> | null;
-	noticeAt: number | null;
 };
 
 type Listener<Category extends string> = (
 	state: ConsentState<Category>
 ) => void;
 
-const STORAGE_VERSION = 2;
+const STORAGE_VERSION = 3;
 const DEFAULT_STORAGE_KEY = 'absolute-consent';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -101,7 +96,7 @@ const defaultStorage = () => {
 
 export const createConsentStore = <Category extends string>({
 	categories,
-	gpc = false,
+	gpc,
 	gpcCategories = categories,
 	migrate,
 	now = Date.now,
@@ -110,203 +105,329 @@ export const createConsentStore = <Category extends string>({
 	storage = defaultStorage(),
 	storageKey = DEFAULT_STORAGE_KEY
 }: ConsentStoreOptions<Category>) => {
-	const pickChoices = (source: Record<string, unknown>) => {
-		const picked: Partial<ConsentChoices<Category>> = {};
-		for (const category of categories) {
-			const value = source[category];
-			if (typeof value === 'boolean') picked[category] = value;
-		}
-
-		return picked;
+	const initialGpc =
+		gpc === true || readGpc() || ('gpc' in region && region.gpc === true);
+	const keys = [...categories];
+	const unique = new Set<string>(keys);
+	function validateList(list: readonly string[]) {
+		if (
+			!Array.isArray(list) ||
+			list.some(
+				(k) =>
+					typeof k !== 'string' ||
+					!k.trim() ||
+					k !== k.trim() ||
+					!unique.has(k) ||
+					['__proto__', 'constructor', 'prototype'].includes(k)
+			) ||
+			new Set(list).size !== list.length
+		)
+			throw TypeError('Invalid or duplicate consent category');
+	}
+	validateList(categories);
+	validateList(gpcCategories);
+	validateList(optOutCategories);
+	if (
+		!keys.length ||
+		typeof storageKey !== 'string' ||
+		!storageKey.trim() ||
+		(gpc !== undefined && typeof gpc !== 'boolean')
+	)
+		throw TypeError('Invalid consent configuration');
+	const covered = new Set(gpcCategories),
+		defaults = new Set(optOutCategories);
+	const clock = () => {
+		const value = now();
+		if (!Number.isSafeInteger(value) || value < 0)
+			throw TypeError('Invalid consent clock');
+		return value;
 	};
-	const parseDecision = (value: unknown) => {
-		if (!isRecord(value) || typeof value.decidedAt !== 'number')
+	const validTime = (value: unknown, at: number): value is number =>
+		typeof value === 'number' &&
+		Number.isSafeInteger(value) &&
+		value >= 0 &&
+		value <= at;
+	const snapshotRegion = (r: RegionResolution) => {
+		if (
+			!validProvenance({ region: r, gpc: false, source: 'custom' }) ||
+			(r.regime === 'opt-out' &&
+				(r.source === 'unknown' ||
+					!r.country ||
+					!/^[A-Z]{2}$/.test(r.country) ||
+					['XX', 'ZZ'].includes(r.country)))
+		)
+			throw TypeError('Invalid consent region');
+		return Object.freeze({
+			country: r.country,
+			source: r.source,
+			regime: r.regime
+		});
+	};
+	let currentRegion = snapshotRegion(region);
+	let currentGpc = initialGpc;
+	let noticeAt: number | null = null;
+	const decisions = new Map<Category, ConsentDecision<Category>>();
+	const pending = new Set<Category>();
+	const listeners = new Set<Listener<Category>>();
+	function parse(value: unknown, at: number, stored = false) {
+		if (
+			!isRecord(value) ||
+			!isRecord(value.choices) ||
+			!validTime(value.decidedAt, at)
+		)
 			return null;
-		if (!isRecord(value.choices)) return null;
+		if (
+			value.provenance !== undefined &&
+			!validProvenance(value.provenance)
+		)
+			return null;
+		const provenance = value.provenance as ConsentProvenance | undefined;
+		const choices: Partial<ConsentChoices<Category>> = {};
+		for (const [key, item] of Object.entries(value.choices)) {
+			if (!unique.has(key)) {
+				if (stored) continue;
+				return null;
+			}
+			if (
+				typeof item !== 'boolean' ||
+				(provenance?.source === 'accept-all' && !item) ||
+				(provenance?.source === 'reject-all' && item)
+			)
+				return null;
+			choices[key as Category] = item;
+		}
+		if (!Object.keys(choices).length) return null;
 		const decision: ConsentDecision<Category> = {
-			choices: pickChoices(value.choices),
-			decidedAt: value.decidedAt,
-			...(validProvenance(value.provenance)
-				? { provenance: value.provenance }
-				: {})
+			choices,
+			decidedAt: value.decidedAt
 		};
-
+		if (provenance)
+			decision.provenance = Object.freeze({
+				source: provenance.source,
+				gpc: provenance.gpc,
+				region: Object.freeze({
+					country: provenance.region.country,
+					source: provenance.region.source,
+					regime: provenance.region.regime
+				})
+			});
 		return decision;
-	};
-	const read = () => {
-		const empty: Persisted<Category> = { decision: null, noticeAt: null };
-		let raw: string | null;
-		try {
-			raw = storage?.getItem(storageKey) ?? null;
-		} catch {
-			return empty;
+	}
+	// Store only explicit choices. Never sync defaults or temporary GPC masking.
+	function merge(decision: ConsentDecision<Category>, legacy = false) {
+		let changed = false;
+		for (const category of keys) {
+			if (!Object.hasOwn(decision.choices, category)) continue;
+			const choice = decision.choices[category]!;
+			if (
+				legacy &&
+				choice &&
+				decision.provenance?.source !== 'accept-all'
+			) {
+				pending.add(category);
+				continue;
+			}
+			const previous = decisions.get(category);
+			if (
+				previous &&
+				(previous.decidedAt > decision.decidedAt ||
+					(previous.decidedAt === decision.decidedAt &&
+						(choice || !previous.choices[category])))
+			)
+				continue;
+			decisions.set(
+				category,
+				Object.freeze({
+					...decision,
+					choices: Object.freeze({ [category]: choice }) as Partial<
+						ConsentChoices<Category>
+					>
+				})
+			);
+			pending.delete(category);
+			changed = true;
 		}
-		if (raw === null) return empty;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(raw);
-		} catch {
-			return empty;
+		return changed;
+	}
+	const exportDecisions = () =>
+		keys.flatMap((category) => {
+			const value = decisions.get(category);
+			return value ? [value] : [];
+		});
+	function restore() {
+		const raw = storage?.getItem(storageKey);
+		if (!raw) return;
+		const data: unknown = JSON.parse(raw);
+		const at = clock();
+		if (isRecord(data) && data.version === STORAGE_VERSION) {
+			if (Array.isArray(data.pending))
+				for (const key of keys)
+					if (data.pending.includes(key)) pending.add(key);
+			if (Array.isArray(data.decisions))
+				for (const value of data.decisions) {
+					const decision = parse(value, at, true);
+					if (decision) merge(decision);
+				}
+			if (validTime(data.noticeAt, at)) noticeAt = data.noticeAt;
+		} else if (isRecord(data) && data.version === 2) {
+			// A v2 custom choice also contained defaults. Preserve denials even
+			// if a sibling category or the old provenance is malformed.
+			if (isRecord(data.decision) && isRecord(data.decision.choices)) {
+				const old = data.decision;
+				const documented =
+					validProvenance(old.provenance) &&
+					old.provenance.source === 'accept-all' &&
+					Object.values(data.decision.choices).every(
+						(choice) => choice === true
+					);
+				for (const key of keys) {
+					const choice = data.decision.choices[key];
+					if (choice === undefined) continue;
+					const value = {
+						choices: { [key]: choice },
+						decidedAt: old.decidedAt,
+						provenance: documented ? old.provenance : undefined
+					};
+					const decision = parse(value, at, true);
+					if (decision) merge(decision, true);
+					else pending.add(key);
+				}
+			}
+			if (validTime(data.noticeAt, at)) noticeAt = data.noticeAt;
+		} else if (migrate) {
+			const decision = parse(migrate(data), at, true);
+			if (decision) merge(decision, true);
 		}
-		if (!isRecord(parsed) || parsed.version !== STORAGE_VERSION) {
-			const migrated = migrate?.(parsed) ?? null;
-
-			return { decision: migrated, noticeAt: null };
+	}
+	try {
+		restore();
+	} catch {
+		/* Malformed data or unavailable storage cannot grant an explicit choice. */
+	}
+	function compute(): ConsentState<Category> {
+		const choices = {} as ConsentChoices<Category>;
+		let latest: ConsentDecision<Category> | undefined;
+		let needsPrompt = false,
+			needsNotice = false;
+		for (const key of keys) {
+			const item = decisions.get(key);
+			if (item && (!latest || item.decidedAt > latest.decidedAt))
+				latest = item;
+			const defaultOn =
+				currentRegion.regime === 'opt-out' &&
+				defaults.has(key) &&
+				!pending.has(key);
+			choices[key] =
+				!(currentGpc && covered.has(key)) &&
+				(item?.choices[key] ?? defaultOn);
+			if (!item) {
+				if (pending.has(key) || currentRegion.regime === 'opt-in')
+					needsPrompt = true;
+				else if (defaultOn && noticeAt === null) needsNotice = true;
+			}
 		}
-		const persisted: Persisted<Category> = {
-			decision: parseDecision(parsed.decision),
-			noticeAt:
-				typeof parsed.noticeAt === 'number' ? parsed.noticeAt : null
-		};
-
-		return persisted;
-	};
-	const write = (persisted: Persisted<Category>) => {
+		return Object.freeze({
+			choices: Object.freeze(choices),
+			decided: !!latest,
+			decidedAt: latest?.decidedAt ?? null,
+			provenance: latest?.provenance,
+			region: currentRegion,
+			gpc: currentGpc,
+			needsPrompt,
+			needsNotice: !needsPrompt && needsNotice
+		});
+	}
+	let state = compute();
+	function emit() {
+		state = compute();
+		const errors: unknown[] = [];
+		for (const listener of [...listeners]) {
+			try {
+				listener(state);
+			} catch (error) {
+				errors.push(error);
+			}
+		}
+		if (errors.length)
+			throw new AggregateError(errors, 'Consent subscriber failure');
+	}
+	function save() {
 		try {
 			storage?.setItem(
 				storageKey,
-				JSON.stringify({ ...persisted, version: STORAGE_VERSION })
+				JSON.stringify({
+					version: STORAGE_VERSION,
+					noticeAt,
+					decisions: exportDecisions(),
+					pending: [...pending]
+				})
 			);
 		} catch {
-			// Storage blocked or full: the choice still applies for this page.
+			/* Keep the in-memory decision. */
 		}
-	};
-
-	let persisted = read();
-	let currentRegion = region;
-	let currentGpc = gpc;
-	const listeners = new Set<Listener<Category>>();
-
-	const defaults = () => {
-		const choices: Partial<ConsentChoices<Category>> = {};
-		for (const category of categories) {
-			choices[category] =
-				currentRegion.regime === 'opt-out' &&
-				optOutCategories.includes(category) &&
-				!(currentGpc && gpcCategories.includes(category));
-		}
-
-		return choices;
-	};
-	const isComplete = (
-		choices: Partial<ConsentChoices<Category>>
-	): choices is ConsentChoices<Category> =>
-		categories.every((category) => typeof choices[category] === 'boolean');
-	const compute = () => {
-		const choices: Partial<ConsentChoices<Category>> = {
-			...defaults(),
-			...persisted.decision?.choices
-		};
-		if (!isComplete(choices))
-			throw new Error('Consent defaults must cover every category.');
-		const decided = persisted.decision !== null;
-		const next: ConsentState<Category> = {
-			choices,
-			decided,
-			decidedAt: persisted.decision?.decidedAt ?? null,
-			gpc: currentGpc,
-			needsNotice:
-				!decided &&
-				currentRegion.regime === 'opt-out' &&
-				optOutCategories.length > 0 &&
-				persisted.noticeAt === null,
-			needsPrompt: !decided && currentRegion.regime === 'opt-in',
-			provenance: persisted.decision?.provenance,
-			region: currentRegion
-		};
-
-		return next;
-	};
-
-	let state = compute();
-	const emit = () => {
-		state = compute();
-		for (const listener of listeners) listener(state);
-	};
-	const record = (decision: ConsentDecision<Category>) => {
-		persisted = { ...persisted, decision };
-		write(persisted);
 		emit();
-	};
-	const all = (value: boolean) => {
+	}
+	function decide(
+		choices: Partial<ConsentChoices<Category>>,
+		source: ConsentProvenance['source'] = 'custom'
+	) {
+		const at = clock();
+		const decision = parse(
+			{
+				choices,
+				decidedAt: at,
+				provenance: { source, region: currentRegion, gpc: currentGpc }
+			},
+			at
+		);
+		if (!decision) throw TypeError('Invalid consent choices');
+		if (merge(decision)) save();
+	}
+	function all(value: boolean) {
 		const choices: Partial<ConsentChoices<Category>> = {};
-		for (const category of categories) choices[category] = value;
-
-		return choices;
-	};
-
-	const provenance = (
-		source: ConsentProvenance['source']
-	): ConsentProvenance => ({
-		gpc: currentGpc,
-		region: { ...currentRegion },
-		source
-	});
-
+		for (const key of keys) choices[key] = value;
+		decide(choices, value ? 'accept-all' : 'reject-all');
+	}
 	return {
-		acceptAll: () =>
-			record({
-				choices: all(true),
-				decidedAt: now(),
-				provenance: provenance('accept-all')
-			}),
-		/** Merges a decision loaded from the visitor's account. Applied only
-		 *  when it is newer than the local one; returns whether it was. */
-		applyRemote: (decision: ConsentDecision<Category>) => {
-			const local = persisted.decision?.decidedAt ?? -Infinity;
-			if (decision.decidedAt <= local) return false;
-			record({
-				choices: { ...state.choices, ...pickChoices(decision.choices) },
-				decidedAt: decision.decidedAt,
-				provenance: decision.provenance
-			});
-
+		acceptAll: () => all(true),
+		rejectAll: () => all(false),
+		decide: (choices: Partial<ConsentChoices<Category>>) => decide(choices),
+		/** Export each explicit category with its own time and provenance for account sync. */
+		exportDecisions,
+		applyRemote: (value: ConsentDecision<Category>) => {
+			const decision = parse(value, clock());
+			if (!decision || !merge(decision)) return false;
+			save();
 			return true;
 		},
-		/** Forgets the stored decision; defaults for the region apply again. */
 		clear: () => {
-			persisted = { decision: null, noticeAt: null };
+			decisions.clear();
+			pending.clear();
+			noticeAt = null;
 			try {
 				storage?.removeItem(storageKey);
 			} catch {
-				// Nothing persisted to remove.
+				/* Storage is unavailable. */
 			}
 			emit();
 		},
-		/** Records an explicit choice. Unlisted categories keep their current
-		 *  effective value. */
-		decide: (choices: Partial<ConsentChoices<Category>>) =>
-			record({
-				choices: { ...state.choices, ...pickChoices(choices) },
-				decidedAt: now(),
-				provenance: provenance('custom')
-			}),
-		/** Hides the opt-out notice without recording a decision. */
 		dismissNotice: () => {
-			persisted = { ...persisted, noticeAt: now() };
-			write(persisted);
-			emit();
+			noticeAt = clock();
+			save();
 		},
 		getState: () => state,
-		rejectAll: () =>
-			record({
-				choices: all(false),
-				decidedAt: now(),
-				provenance: provenance('reject-all')
-			}),
 		setGpc: (value: boolean) => {
+			if (typeof value !== 'boolean')
+				throw TypeError('Invalid GPC signal');
 			currentGpc = value;
 			emit();
 		},
-		/** Updates the region once a later lookup resolves it. A recorded
-		 *  decision is unaffected; only undecided defaults change. */
 		setRegion: (next: RegionResolution) => {
-			currentRegion = next;
+			currentRegion = snapshotRegion(next);
 			emit();
 		},
 		subscribe: (listener: Listener<Category>) => {
 			listeners.add(listener);
-
 			return () => {
 				listeners.delete(listener);
 			};

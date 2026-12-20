@@ -93,12 +93,13 @@ export const US_TIME_ZONES: readonly string[] = [
 
 export type ConsentRegime = 'opt-in' | 'opt-out';
 
-/** Where the visitor's country came from. `unknown` always resolves to the
- *  rules' fallback regime. */
+/** Where the visitor's country came from. Unknown locations require opt-in. */
 export type RegionSource = 'country' | 'timezone' | 'unknown';
 
 export type ConsentRules = {
-	/** Regime for every country not listed, and for unknown visitors. */
+	/** Explicitly allow inferred zones to enable opt-out defaults. */
+	allowTimeZoneOptOut?: boolean;
+	/** Regime for trusted countries not listed. */
 	fallback: ConsentRegime;
 	/** Countries where tracking defaults on and the visitor may opt out. */
 	optOutCountries: readonly string[];
@@ -120,10 +121,10 @@ export type RegionResolution = {
 
 /** Opt-out only where the visitor is known to be in the United States;
  *  opt-in everywhere else, including when the location is unknown. */
-export const DEFAULT_CONSENT_RULES: ConsentRules = {
+export const DEFAULT_CONSENT_RULES: ConsentRules = Object.freeze({
 	fallback: 'opt-in',
-	optOutCountries: ['US']
-};
+	optOutCountries: Object.freeze(['US'])
+});
 
 const COUNTRY_CODE = /^[A-Z]{2}$/;
 
@@ -148,6 +149,17 @@ export const resolveRegion = ({
 	rules = DEFAULT_CONSENT_RULES,
 	timeZone
 }: RegionInput) => {
+	if (
+		!['opt-in', 'opt-out'].includes(rules.fallback) ||
+		!Array.isArray(rules.optOutCountries) ||
+		rules.optOutCountries.some(
+			(code) =>
+				typeof code !== 'string' || normalizeCountry(code) !== code
+		) ||
+		(rules.allowTimeZoneOptOut !== undefined &&
+			typeof rules.allowTimeZoneOptOut !== 'boolean')
+	)
+		throw TypeError('Invalid consent rules');
 	const regimeFor = (code: string) =>
 		rules.optOutCountries.includes(code) ? 'opt-out' : rules.fallback;
 	const known = normalizeCountry(country);
@@ -164,7 +176,10 @@ export const resolveRegion = ({
 	if (inferred) {
 		const resolved: RegionResolution = {
 			country: inferred,
-			regime: regimeFor(inferred),
+			regime:
+				rules.allowTimeZoneOptOut === true
+					? regimeFor(inferred)
+					: 'opt-in',
 			source: 'timezone'
 		};
 
@@ -172,7 +187,7 @@ export const resolveRegion = ({
 	}
 	const resolved: RegionResolution = {
 		country: null,
-		regime: rules.fallback,
+		regime: 'opt-in',
 		source: 'unknown'
 	};
 

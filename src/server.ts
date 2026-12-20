@@ -8,6 +8,7 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pid } from 'node:process';
+import { isIP } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
 import {
@@ -30,7 +31,10 @@ export const CDN_COUNTRY_HEADERS: readonly string[] = [
 
 /** `Sec-GPC: 1` is the Global Privacy Control request signal. */
 export const readGpcHeader = (headers: HeaderSource) =>
-	headers.get('sec-gpc')?.trim() === '1';
+	headers
+		.get('sec-gpc')
+		?.split(',')
+		.some((v) => v.trim() === '1') ?? false;
 
 export const countryFromHeaders = (
 	headers: HeaderSource,
@@ -58,16 +62,21 @@ export const clientIpFromHeaders = (
 	headers: HeaderSource,
 	{ trustedHeader, trustedProxyHops = 0 }: ClientIpOptions
 ) => {
+	if (!Number.isSafeInteger(trustedProxyHops) || trustedProxyHops < 0)
+		throw TypeError('Expected a nonnegative integer trustedProxyHops');
 	if (trustedHeader) {
 		const value = headers.get(trustedHeader)?.trim();
-		if (value) return value;
+		if (value) return isIP(value) ? value : null;
 	}
 	if (trustedProxyHops < 1) return null;
 	const chain = (headers.get('x-forwarded-for') ?? '')
 		.split(',')
-		.map((entry) => entry.trim())
-		.filter(Boolean);
-
+		.map((entry) => entry.trim());
+	if (
+		chain.length < trustedProxyHops ||
+		chain.slice(-trustedProxyHops).some((ip) => !isIP(ip))
+	)
+		return null;
 	return chain.at(-trustedProxyHops) ?? null;
 };
 
@@ -475,7 +484,16 @@ export const createDbIpCountryResolver = ({
 	let index: IpCountryIndex | null = null;
 	let loadedAt = 0;
 	let pending: Promise<void> | null = null;
-	let lastAttempt = 0;
+	if (
+		typeof cacheDir !== 'string' ||
+		!cacheDir.trim() ||
+		!Number.isSafeInteger(refreshAfterMs) ||
+		refreshAfterMs <= 0
+	)
+		throw TypeError(
+			'Expected cacheDir and a positive integer refreshAfterMs'
+		);
+	let lastAttempt = -Infinity;
 
 	const load = async (path: string) => {
 		const bytes = await readFile(path);
@@ -484,7 +502,7 @@ export const createDbIpCountryResolver = ({
 		);
 		if (next.size === 0) throw new Error(`Empty DB-IP database: ${path}`);
 		index = next;
-		loadedAt = (await stat(path)).mtimeMs;
+		loadedAt = Math.min(now(), (await stat(path)).mtimeMs);
 	};
 	const newestCached = async () => {
 		const names = await readdir(cacheDir).catch(() => []);
@@ -523,7 +541,13 @@ export const createDbIpCountryResolver = ({
 		lastAttempt = now();
 		try {
 			const cached = index ? null : await newestCached();
-			if (cached) await load(cached);
+			if (cached) {
+				try {
+					await load(cached);
+				} catch (error) {
+					onError?.(error);
+				}
+			}
 			if (!index || now() - loadedAt > refreshAfterMs) await download();
 		} catch (error) {
 			onError?.(error);
@@ -531,7 +555,12 @@ export const createDbIpCountryResolver = ({
 	};
 	const ensureFresh = () => {
 		const stale = !index || now() - loadedAt > refreshAfterMs;
-		if (!stale || pending || now() - lastAttempt < DAY_MS) return pending;
+		if (
+			!stale ||
+			pending ||
+			now() - lastAttempt < Math.min(DAY_MS, refreshAfterMs)
+		)
+			return pending;
 		pending = refresh().finally(() => {
 			pending = null;
 		});
@@ -544,7 +573,12 @@ export const createDbIpCountryResolver = ({
 		lookup: (address: string | null | undefined) => {
 			void ensureFresh();
 
-			return address && index ? index.lookup(address) : null;
+			return address &&
+				index &&
+				now() >= loadedAt &&
+				now() - loadedAt <= refreshAfterMs
+				? index.lookup(address)
+				: null;
 		},
 		/** Resolves once the first load (cache or download) settles. */
 		ready: () => ensureFresh() ?? Promise.resolve()
@@ -572,10 +606,11 @@ export const resolveRequestRegion = (
 		...ipOptions
 	}: RequestRegionOptions
 ) => {
-	const country =
-		countryFromHeaders(headers, countryHeaders) ??
-		lookup?.(clientIpFromHeaders(headers, ipOptions)) ??
-		null;
+	let country = countryFromHeaders(headers, countryHeaders);
+	if (!country && lookup) {
+		const ip = clientIpFromHeaders(headers, ipOptions);
+		if (ip) country = lookup(ip);
+	}
 
 	return {
 		...resolveRegion({ country, rules, timeZone }),
