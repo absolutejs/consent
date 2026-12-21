@@ -452,10 +452,34 @@ export type DbIpResolverOptions = {
 	now?: () => number;
 	/** Re-download once the cached file is older than this. */
 	refreshAfterMs?: number;
+	/** Give up on a download that hasn't finished in this long, so a hung
+	 *  connection can't stop refreshes for good. Default 60 s. */
+	timeoutMs?: number;
+};
+
+/** What the resolver has loaded and how its downloads are going, for a
+ *  health check (`@absolutejs/consent/health`). */
+export type DbIpResolverStatus = {
+	/** Whether a database is loaded and within `refreshAfterMs`. */
+	answering: boolean;
+	/** When the loaded database was published (its file time), or null. */
+	loadedAt: number | null;
+	refreshAfterMs: number;
+	lastAttemptAt: number | null;
+	/** Loads or downloads that failed since the last one that worked. */
+	failuresInRow: number;
+	lastFailureAt: number | null;
+	/** Why the last one failed, in the resolver's own words. */
+	lastFailure: string | null;
 };
 
 const DAY_MS = 86_400_000;
 const DEFAULT_REFRESH_DAYS = 35;
+const DEFAULT_TIMEOUT_MS = 60_000;
+/* Start replacing the database at this share of refreshAfterMs, while the
+ * loaded one still answers, so a failed download has time to be retried
+ * (and reported) before lookups stop. */
+const REFRESH_AT = 0.8;
 const FILE_PATTERN = /^dbip-country-lite-(\d{4}-\d{2})\.csv\.gz$/;
 const MONTH_DIGITS = 2;
 
@@ -479,7 +503,8 @@ export const createDbIpCountryResolver = ({
 	fetch: fetcher = fetch,
 	now = Date.now,
 	onError,
-	refreshAfterMs = DEFAULT_REFRESH_DAYS * DAY_MS
+	refreshAfterMs = DEFAULT_REFRESH_DAYS * DAY_MS,
+	timeoutMs = DEFAULT_TIMEOUT_MS
 }: DbIpResolverOptions) => {
 	let index: IpCountryIndex | null = null;
 	let loadedAt = 0;
@@ -488,12 +513,28 @@ export const createDbIpCountryResolver = ({
 		typeof cacheDir !== 'string' ||
 		!cacheDir.trim() ||
 		!Number.isSafeInteger(refreshAfterMs) ||
-		refreshAfterMs <= 0
+		refreshAfterMs <= 0 ||
+		!Number.isSafeInteger(timeoutMs) ||
+		timeoutMs <= 0
 	)
 		throw TypeError(
-			'Expected cacheDir and a positive integer refreshAfterMs'
+			'Expected cacheDir and positive integer refreshAfterMs and timeoutMs'
 		);
 	let lastAttempt = -Infinity;
+	let failuresInRow = 0;
+	let lastFailureAt: number | null = null;
+	let lastFailure: string | null = null;
+	const failed = (error: unknown) => {
+		failuresInRow += 1;
+		lastFailureAt = now();
+		lastFailure =
+			error instanceof Error && error.name === 'TimeoutError'
+				? 'The download timed out.'
+				: error instanceof Error
+					? error.message
+					: 'It failed.';
+		onError?.(error);
+	};
 
 	const load = async (path: string) => {
 		const bytes = await readFile(path);
@@ -515,15 +556,18 @@ export const createDbIpCountryResolver = ({
 	};
 	const fetchMonth = async (monthsBack: number) => {
 		const name = `dbip-country-lite-${monthKey(now(), monthsBack)}.csv.gz`;
+		const signal = AbortSignal.timeout(timeoutMs);
 		const response = await fetcher(
-			`https://download.db-ip.com/free/${name}`
+			`https://download.db-ip.com/free/${name}`,
+			{ signal }
 		);
 		if (!response.ok) return false;
 		const path = join(cacheDir, name);
 		// Write then rename so a second process sharing the cache never
 		// reads a half-written file.
 		const partial = `${path}.${pid}.partial`;
-		await writeFile(partial, new Uint8Array(await response.arrayBuffer()));
+		const body = await response.arrayBuffer();
+		await writeFile(partial, new Uint8Array(body));
 		await rename(partial, path);
 		await load(path);
 
@@ -537,6 +581,8 @@ export const createDbIpCountryResolver = ({
 		if (await fetchMonth(1)) return;
 		throw new Error('No DB-IP country database is available to download.');
 	};
+	const refreshDue = () =>
+		!index || now() - loadedAt > refreshAfterMs * REFRESH_AT;
 	const refresh = async () => {
 		lastAttempt = now();
 		try {
@@ -545,18 +591,18 @@ export const createDbIpCountryResolver = ({
 				try {
 					await load(cached);
 				} catch (error) {
-					onError?.(error);
+					failed(error);
 				}
 			}
-			if (!index || now() - loadedAt > refreshAfterMs) await download();
+			if (refreshDue()) await download();
+			if (index) failuresInRow = 0;
 		} catch (error) {
-			onError?.(error);
+			failed(error);
 		}
 	};
 	const ensureFresh = () => {
-		const stale = !index || now() - loadedAt > refreshAfterMs;
 		if (
-			!stale ||
+			!refreshDue() ||
 			pending ||
 			now() - lastAttempt < Math.min(DAY_MS, refreshAfterMs)
 		)
@@ -581,7 +627,20 @@ export const createDbIpCountryResolver = ({
 				: null;
 		},
 		/** Resolves once the first load (cache or download) settles. */
-		ready: () => ensureFresh() ?? Promise.resolve()
+		ready: () => ensureFresh() ?? Promise.resolve(),
+		/** What is loaded and how downloads are going. Never starts one. */
+		status: (): DbIpResolverStatus => ({
+			answering:
+				index !== null &&
+				now() >= loadedAt &&
+				now() - loadedAt <= refreshAfterMs,
+			failuresInRow,
+			lastAttemptAt: Number.isFinite(lastAttempt) ? lastAttempt : null,
+			lastFailure,
+			lastFailureAt,
+			loadedAt: index ? loadedAt : null,
+			refreshAfterMs
+		})
 	};
 };
 
