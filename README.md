@@ -13,24 +13,29 @@ Regional tracking preferences for browser and server applications.
 ## Browser
 
 ```ts
-import { createConsentStore, guardConsent, readTimeZone, resolveRegion } from '@absolutejs/consent';
+import {
+	createConsentStore,
+	guardConsent,
+	readTimeZone,
+	resolveRegion
+} from '@absolutejs/consent';
 
 const store = createConsentStore({
- categories: ['analytics', 'marketing'],
- region: ssrRegion ?? resolveRegion({ timeZone: readTimeZone() })
+	categories: ['analytics', 'marketing'],
+	region: ssrRegion ?? resolveRegion({ timeZone: readTimeZone() })
 });
 
 const analytics = guardConsent({
- store,
- category: 'analytics',
- async start(signal) {
-  // Keep this module free of initialization side effects.
-  const tracker = await import('./analytics');
-  if (signal.aborted) return () => {};
-  const session = await tracker.start({signal});
-  return () => session.stop();
- },
- onError: phase => console.warn('Tracker lifecycle failed', phase)
+	store,
+	category: 'analytics',
+	async start(signal) {
+		// Keep this module free of initialization side effects.
+		const tracker = await import('./analytics');
+		if (signal.aborted) return () => {};
+		const session = await tracker.start({ signal });
+		return () => session.stop();
+	},
+	onError: (phase) => console.warn('Tracker lifecycle failed', phase)
 });
 
 // Wire UI actions to store.acceptAll(), store.rejectAll() or store.decide(...).
@@ -45,9 +50,15 @@ For memory-only choices, set `storage: null`. Use `migrate` to read formats olde
 ## Server
 
 ```ts
-import { createDbIpCountryResolver, resolveRequestRegion } from '@absolutejs/consent/server';
+import {
+	createDbIpCountryResolver,
+	resolveRequestRegion
+} from '@absolutejs/consent/server';
 
-const geo = createDbIpCountryResolver({ cacheDir: '.cache/geo', onError: console.error });
+const geo = createDbIpCountryResolver({
+	cacheDir: '.cache/geo',
+	onError: console.error
+});
 void geo.ready();
 
 const region = resolveRequestRegion(request.headers, {
@@ -78,7 +89,10 @@ the lookup (for example your privacy policy), include:
 ## Rules
 
 ```ts
-import { DEFAULT_CONSENT_RULES, OPT_IN_REQUIRED_COUNTRIES } from '@absolutejs/consent';
+import {
+	DEFAULT_CONSENT_RULES,
+	OPT_IN_REQUIRED_COUNTRIES
+} from '@absolutejs/consent';
 
 DEFAULT_CONSENT_RULES; // { fallback: 'opt-in', optOutCountries: ['US'] }
 ```
@@ -89,3 +103,24 @@ the inverse policy: opt-out everywhere except those countries.
 ## License
 
 BSL 1.1 — see [LICENSE](./LICENSE).
+
+## Health check
+
+`@absolutejs/consent/health` gives a check for `@absolutejs/health` (an
+optional peer) of the DB-IP database behind `createDbIpCountryResolver`:
+
+```ts
+import { createConsentHealthChecks } from '@absolutejs/consent/health';
+
+createConsentHealthChecks({ ipCountry: geo });
+```
+
+`consent_ip_country` fails when no database has loaded (after a 5-minute
+`graceMs`) or the loaded one expired, since visitors a CDN header doesn't
+place then get the strictest rules. It warns while a refresh keeps failing
+before expiry. It reads the resolver's new `status()`, which never starts a
+download and names no address.
+
+The resolver now starts refreshing at 80% of `refreshAfterMs`, while the
+loaded database still answers, and gives up on a download after `timeoutMs`
+(default 60 s).

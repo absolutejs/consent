@@ -5,6 +5,29 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "A DB-IP download that never finished left the resolver waiting on it forever, so it never refreshed again and lookups returned null once the database expired. Downloads now give up after timeoutMs (default 60 s). Refreshing also starts at 80% of refreshAfterMs, while the loaded database still answers, rather than only after it expired",
+					"symbols": [
+						"createDbIpCountryResolver",
+						"DbIpResolverOptions"
+					]
+				},
+				{
+					"kind": "added",
+					"summary": "Health check for @absolutejs/health at @absolutejs/consent/health: consent_ip_country fails when no DB-IP database has loaded or the loaded one expired (visitors then get the strictest consent rules) and warns while a refresh keeps failing. The resolver gains status(), which never starts a download",
+					"symbols": [
+						"createConsentHealthChecks",
+						"createDbIpCountryResolver",
+						"DbIpResolverOptions"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.3.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Abort and serialize tracker activation and cleanup across withdrawals",
 					"symbols": [

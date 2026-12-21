@@ -7,6 +7,7 @@
 	"devDependencies": {
 		"@absolutejs/changelog": "^0.10.3",
 		"@absolutejs/doctor": "0.44.0",
+		"@absolutejs/health": "0.7.0",
 		"@eslint/js": "9.26.0",
 		"@stylistic/eslint-plugin-ts": "4.2.0",
 		"@types/bun": "latest",
@@ -42,6 +43,11 @@
 		"./diagnostics": {
 			"types": "./dist/diagnostics.d.ts",
 			"import": "./dist/diagnostics.js"
+		},
+		"./health": {
+			"default": "./dist/health.js",
+			"import": "./dist/health.js",
+			"types": "./dist/health.d.ts"
 		}
 	},
 	"files": [
@@ -74,7 +80,7 @@
 		"url": "git+https://github.com/absolutejs/consent.git"
 	},
 	"scripts": {
-		"build": "rm -rf dist && bun build src/index.ts --outdir dist --root ./src --target=browser --format=esm && bun build src/server.ts --outdir dist --root ./src --target=node --format=esm && bun build src/diagnostics.ts --outdir dist --target=bun --minify --metafile=dist/diagnostics.meta.json && bun scripts/notices.ts && tsc --emitDeclarationOnly --project tsconfig.json",
+		"build": "rm -rf dist && bun build src/index.ts --outdir dist --root ./src --target=browser --format=esm && bun build src/server.ts --outdir dist --root ./src --target=node --format=esm && bun build src/health.ts --outdir dist --root ./src --target=node --format=esm --external @absolutejs/health && bun build src/diagnostics.ts --outdir dist --target=bun --minify --metafile=dist/diagnostics.meta.json && bun scripts/notices.ts && tsc --emitDeclarationOnly --project tsconfig.json",
 		"check:package": "bun run typecheck && bun test && absolute-changelog check",
 		"prepublishOnly": "bun run check:package",
 		"release": "bun run build && bun publish",
@@ -83,9 +89,17 @@
 	},
 	"type": "module",
 	"types": "./dist/index.d.ts",
-	"version": "0.3.0",
+	"version": "0.3.1",
 	"absolutejs": {
 		"manifestContract": 2,
 		"doctorContract": 1
+	},
+	"peerDependencies": {
+		"@absolutejs/health": ">=0.6.0 <0.8.0"
+	},
+	"peerDependenciesMeta": {
+		"@absolutejs/health": {
+			"optional": true
+		}
 	}
 }
